@@ -7,7 +7,8 @@ import { requirePlatformAdmin } from "../auth/require-platform-admin.js";
 import { domainProvider } from "../domains/domain-provider.js";
 import { deletionGraceHours } from "../organizations/lifecycle.repository.js";
 import { storageProvider } from "../storage/storage-provider.js";
-import { usageIntervalMinutes, usageLimits } from "../usage/usage.repository.js";
+import { presentPlan, type PlanCode } from "../plans/plan-catalog.js";
+import { toUsage, usageIntervalMinutes, usageLimits, usageWarnings } from "../usage/usage.repository.js";
 
 const admin = { onRequest: [authenticate, requirePlatformAdmin] };
 
@@ -27,7 +28,6 @@ export interface PlatformNotification {
  * notification disappears as soon as its cause is fixed.
  */
 async function currentNotifications(): Promise<PlatformNotification[]> {
-  const limits = usageLimits();
   const [failedJobs, failedDomains, failedDeliveries, deletions, nearLimits, usageErrors, pendingAdmins] = await Promise.all([
     pool.query<{ tenantId: string; name: string; errorCode: string | null; since: Date }>(`
       SELECT DISTINCT ON (t.id) t.id AS "tenantId", t.name, j.last_error_code AS "errorCode", j.updated_at AS since
@@ -47,13 +47,12 @@ async function currentNotifications(): Promise<PlatformNotification[]> {
     pool.query<{ tenantId: string; name: string; due: Date }>(`
       SELECT id AS "tenantId", name, deletion_scheduled_for AS due
       FROM tenants WHERE deletion_scheduled_for IS NOT NULL ORDER BY deletion_scheduled_for`),
-    pool.query<{ tenantId: string; name: string; databaseBytes: string | null; storageBytes: string | null; since: Date }>(
-      `
-      SELECT t.id AS "tenantId", t.name, u.database_bytes AS "databaseBytes", u.storage_bytes AS "storageBytes", u.collected_at AS since
+    // Judged per organization against its plan (see usageWarnings).
+    pool.query<{ tenantId: string; name: string; plan: PlanCode; overrides: unknown; databaseBytes: string | null; storageBytes: string | null; since: Date }>(`
+      SELECT t.id AS "tenantId", t.name, t.plan, t.plan_limit_overrides AS overrides,
+             u.database_bytes AS "databaseBytes", u.storage_bytes AS "storageBytes", u.collected_at AS since
       FROM tenant_usage u JOIN tenants t ON t.id = u.tenant_id
-      WHERE u.database_bytes >= $1 OR u.storage_bytes >= $2`,
-      [limits.databaseWarnBytes, limits.storageWarnBytes],
-    ),
+      WHERE t.deletion_scheduled_for IS NULL`),
     pool.query<{ tenantId: string; name: string; errorCode: string; since: Date }>(`
       SELECT t.id AS "tenantId", t.name, u.last_error_code AS "errorCode", u.collected_at AS since
       FROM tenant_usage u JOIN tenants t ON t.id = u.tenant_id
@@ -86,12 +85,20 @@ async function currentNotifications(): Promise<PlatformNotification[]> {
       tenantId: r.tenantId, tenantName: r.name, since: null });
   }
   for (const r of nearLimits.rows) {
+    const plan = presentPlan(r.plan, r.overrides);
+    const warnings = usageWarnings(
+      toUsage({ databaseBytes: r.databaseBytes, databaseConnections: null, storageBytes: r.storageBytes, storageFiles: null, collectedAt: r.since, lastErrorCode: null }),
+      plan.limits,
+    );
+    if (warnings.length === 0) continue;
+    const over = warnings.includes("STORAGE_OVER_LIMIT");
     const parts = [
-      r.databaseBytes !== null && Number(r.databaseBytes) >= limits.databaseWarnBytes ? "database" : null,
-      r.storageBytes !== null && Number(r.storageBytes) >= limits.storageWarnBytes ? "storage" : null,
+      warnings.includes("DATABASE_NEAR_LIMIT") ? "database is above the platform's warning size" : null,
+      over ? `storage is over the ${plan.name} plan's limit` : warnings.includes("STORAGE_NEAR_LIMIT") ? `storage is near the ${plan.name} plan's limit` : null,
     ].filter(Boolean);
-    notes.push({ id: `usage_limit:${r.tenantId}`, severity: "warning", title: "Near usage limit",
-      detail: `The organization's ${parts.join(" and ")} is above the warning level.`,
+    notes.push({ id: `usage_limit:${r.tenantId}`, severity: over ? "critical" : "warning",
+      title: over ? "Over plan limit" : "Near usage limit",
+      detail: `The organization's ${parts.join(", and its ")}.`,
       tenantId: r.tenantId, tenantName: r.name, since: iso(r.since) });
   }
   for (const r of usageErrors.rows) {

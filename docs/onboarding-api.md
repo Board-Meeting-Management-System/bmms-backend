@@ -129,7 +129,7 @@ All three: 404 `INVITATION_LINK_INVALID` for any unusable link.
 The secretary accepts on the organization platform, signed in through the
 organization realm. Its backend calls `POST /internal/v1/invitations/accept`
 with the link token and the verified identity — see
-`../org-platform-handoff/CONTRACT.md`. The control plane records the
+`docs/CONTRACT.md` in the `bmms-organization` repository. The control plane records the
 accepting identity (`accepted_issuer`, `accepted_subject`); membership lives
 in the organization's database.
 

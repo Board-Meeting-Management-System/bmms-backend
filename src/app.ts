@@ -15,6 +15,7 @@ import { invitationRoutes } from './modules/invitations/invitation.routes.js';
 import { internalRoutes } from './modules/internal/internal.routes.js';
 import { auditRoutes } from './modules/audit/audit.routes.js';
 import { lifecycleRoutes } from './modules/organizations/lifecycle.routes.js';
+import { plansRoutes } from './modules/plans/plans.routes.js';
 import { administratorsRoutes } from './modules/administrators/administrators.routes.js';
 import { platformRoutes } from './modules/platform/platform.routes.js';
 import { domainRoutes } from './modules/domains/domain.routes.js';
@@ -62,6 +63,7 @@ export async function buildApp() {
   await app.register(internalRoutes);
   await app.register(auditRoutes);
   await app.register(lifecycleRoutes);
+  await app.register(plansRoutes);
   await app.register(administratorsRoutes);
   await app.register(platformRoutes);
   await app.register(domainRoutes);

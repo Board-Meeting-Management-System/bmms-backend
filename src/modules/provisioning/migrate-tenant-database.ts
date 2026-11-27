@@ -196,9 +196,13 @@ export async function migrateTenantDatabase(
         throw new Error("Tenant database identity does not match.");
       }
 
-      // Runtime access is deliberately limited to reading metadata.
+      // The organization platform connects as the runtime role and ships
+      // its own migrations (docs/CONTRACT.md), so it may create its tables
+      // in schema bmms. Control-plane objects (tenant_metadata, and
+      // everything in bmms_internal) stay owned by the owner role: the
+      // runtime role can only read the metadata.
       await tenantClient.query(`
-        GRANT USAGE ON SCHEMA bmms TO ${runtimeRole}
+        GRANT USAGE, CREATE ON SCHEMA bmms TO ${runtimeRole}
       `);
 
       await tenantClient.query(`

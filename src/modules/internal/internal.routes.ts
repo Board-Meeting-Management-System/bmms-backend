@@ -1,15 +1,16 @@
 import type { FastifyInstance } from "fastify";
 
 import { resolveTenantByHostname } from "../domains/domain.repository.js";
+import { getTenantPlan } from "../plans/plans.repository.js";
 import { normalizeHostname } from "../domains/hostname.js";
-import { acceptInvitationForIdentity } from "../invitations/email-otp.service.js";
+import { acceptInvitationForIdentity, lookupInvitationForPlatform } from "../invitations/email-otp.service.js";
 import { InvitationError } from "../invitations/invitation.db.js";
 import { requireOrganizationPlatform } from "./service-auth.js";
 import { tenantDatabaseConnection, tenantStorageLocation } from "./tenant-resources.js";
 
 // The internal API the organization platform's backend (Go) calls.
 // Service-authenticated; never called from browsers. Contract:
-// org-platform-handoff/CONTRACT.md.
+// docs/CONTRACT.md in the bmms-organization repository.
 
 const service = { onRequest: [requireOrganizationPlatform] };
 const tenantParams = {
@@ -43,6 +44,7 @@ export async function internalRoutes(app: FastifyInstance) {
       if (!tenant) {
         return reply.code(404).send({ error: "TENANT_NOT_FOUND", message: "No organization is registered at this address." });
       }
+      const plan = await getTenantPlan(tenant.tenantId);
       return {
         organizationId: tenant.tenantId,
         name: tenant.name,
@@ -51,6 +53,9 @@ export async function internalRoutes(app: FastifyInstance) {
         status: tenant.tenantStatus,
         domainStatus: tenant.domainStatus,
         ready: tenant.tenantStatus === "active" && tenant.domainStatus === "active",
+        // What the organization's plan allows; the organization platform
+        // enforces users, boards, MFA and single sign-on.
+        plan: plan ? { code: plan.code, name: plan.name, limits: plan.limits } : null,
       };
     },
   );
@@ -77,6 +82,36 @@ export async function internalRoutes(app: FastifyInstance) {
         return reply.code(404).send({ error: "TENANT_STORAGE_UNAVAILABLE", message: "No active storage for this organization." });
       }
       return { storage: location };
+    },
+  );
+
+  // The secretary's invitation behind a link, with the full email, so the
+  // organization platform can create the secretary's account (email already
+  // verified here with the emailed code). Only for the organization the
+  // platform resolved from the host: it must compare organizationId.
+  app.post<{ Body: { token: string } }>(
+    "/internal/v1/invitations/lookup",
+    {
+      ...service,
+      schema: {
+        body: {
+          type: "object",
+          additionalProperties: false,
+          required: ["token"],
+          properties: { token: { type: "string", pattern: "^[A-Za-z0-9_-]{43}$" } },
+        },
+      },
+    },
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      try {
+        return { invitation: await lookupInvitationForPlatform(request.body.token) };
+      } catch (error) {
+        if (error instanceof InvitationError) {
+          return reply.code(error.statusCode).send({ error: error.code, message: error.message });
+        }
+        throw error;
+      }
     },
   );
 

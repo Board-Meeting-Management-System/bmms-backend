@@ -153,7 +153,7 @@ async function sessionFor(identity: { id: string; subject: string }) {
 }
 
 /** An admin request with a session cookie and the trusted Origin. */
-async function asAdmin(method: "GET" | "POST" | "DELETE", url: string, payload?: Record<string, unknown>, who?: { id: string; subject: string }) {
+async function asAdmin(method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: Record<string, unknown>, who?: { id: string; subject: string }) {
   const cookie = await sessionFor(who ?? (await adminIdentity()));
   const options: InjectOptions = {
     method,
@@ -164,11 +164,11 @@ async function asAdmin(method: "GET" | "POST" | "DELETE", url: string, payload?:
   return app.inject(options);
 }
 
-async function register(label: string) {
+async function register(label: string, plan?: "starter" | "professional" | "enterprise") {
   const admin = await adminIdentity();
   const slug = `${label}-${randomBytes(3).toString("hex")}`;
   const result = await organizations.createOrganization(
-    { name: `Org ${slug}`, slug, secretaryEmail: `secretary@${slug}.example.com` },
+    { name: `Org ${slug}`, slug, secretaryEmail: `secretary@${slug}.example.com`, ...(plan ? { plan } : {}) },
     randomUUID(),
     { id: admin.id, email: admin.email, emailVerified: true, status: "active", isPlatformAdmin: true },
   );
@@ -429,8 +429,111 @@ describe("usage and notifications", () => {
       ["POST", "/admin/administrators"],
       ["DELETE", `/admin/administrators/${id}`],
       ["GET", "/auth/sessions"],
+      ["GET", "/admin/plans"],
+      ["PUT", `/admin/tenants/${id}/plan`],
     ] as const) {
       assert.equal((await app.inject({ method, url })).statusCode, 401, `${method} ${url}`);
     }
+  });
+});
+
+// ---- Plans and limits -------------------------------------------------------------
+
+describe("plans and limits", () => {
+  const GB = 1024 ** 3;
+
+  test("organizations start on Starter unless another plan is chosen, and every view shows it", async () => {
+    const starter = await register("plan-default");
+    const pro = await register("plan-pro", "professional");
+    await drainWorker();
+
+    const catalog = (await asAdmin("GET", "/admin/plans")).json().plans;
+    assert.deepEqual(catalog.map((p: { code: string }) => p.code), ["starter", "professional", "enterprise"]);
+
+    const summaries = (await asAdmin("GET", "/admin/tenants")).json().organizations;
+    const plans = Object.fromEntries(summaries.map((o: { id: string; plan: { code: string } }) => [o.id, o.plan.code]));
+    assert.equal(plans[starter.tenantId], "starter");
+    assert.equal(plans[pro.tenantId], "professional");
+
+    const onboarding = (await asAdmin("GET", `/admin/tenants/${pro.tenantId}/onboarding`)).json().onboarding;
+    assert.equal(onboarding.plan.limits.users, 50);
+    assert.equal(onboarding.plan.limits.customDomains, 1);
+
+    // The organization platform reads the limits it enforces from the internal API.
+    const resolved = (await internal(`/internal/v1/tenants/resolve?hostname=${pro.slug}.localhost`)).json();
+    assert.equal(resolved.plan.code, "professional");
+    assert.equal(resolved.plan.limits.mfaRequired, true);
+
+    const [registered] = await events("organization.registered", pro.tenantId);
+    assert.equal(registered.metadata.plan, "professional");
+  });
+
+  test("changing the plan is audited once, and limits can be overridden per contract", async () => {
+    const org = await register("plan-change");
+    const changed = await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, {
+      plan: "enterprise",
+      overrides: { users: 500, storageBytes: 2048 * GB },
+    });
+    assert.equal(changed.statusCode, 200);
+    assert.equal(changed.json().plan.code, "enterprise");
+    assert.equal(changed.json().plan.limits.users, 500);
+    assert.equal(changed.json().plan.limits.storageBytes, 2048 * GB);
+    assert.equal(changed.json().plan.limits.singleSignOn, true, "everything else comes from the plan");
+
+    // The same request again changes nothing and records nothing.
+    await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "enterprise", overrides: { storageBytes: 2048 * GB, users: 500 } });
+    const audited = await events("organization.plan_changed", org.tenantId);
+    assert.equal(audited.length, 1);
+    assert.equal(audited[0].metadata.from, "starter");
+    assert.equal(audited[0].metadata.to, "enterprise");
+
+    for (const overrides of [{ seats: 5 }, { storageBytes: null }, { users: -1 }, { users: 1.5 }]) {
+      const rejected = await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "starter", overrides });
+      assert.equal(rejected.statusCode, 400, JSON.stringify(overrides));
+    }
+    assert.equal((await asAdmin("PUT", `/admin/tenants/${randomUUID()}/plan`, { plan: "starter" })).statusCode, 404);
+    assert.equal((await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "gold" })).statusCode, 400);
+  });
+
+  test("custom domains are limited by the plan", async () => {
+    const org = await register("plan-domains");
+    const add = (hostname: string) => asAdmin("POST", `/admin/tenants/${org.tenantId}/custom-domains`, { hostname });
+
+    const onStarter = await add(`board.${org.slug}.example.com`);
+    assert.equal(onStarter.statusCode, 409);
+    assert.equal(onStarter.json().error, "PLAN_LIMIT_CUSTOM_DOMAINS");
+
+    await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "professional" });
+    assert.equal((await add(`board.${org.slug}.example.com`)).statusCode, 201);
+    assert.equal((await add(`meet.${org.slug}.example.com`)).json().error, "PLAN_LIMIT_CUSTOM_DOMAINS");
+
+    await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "professional", overrides: { customDomains: 2 } });
+    assert.equal((await add(`meet.${org.slug}.example.com`)).statusCode, 201);
+
+    // A downgrade keeps what exists but reports it.
+    const downgraded = await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "starter" });
+    assert.equal(downgraded.statusCode, 200);
+    assert.deepEqual(downgraded.json().overLimit, ["CUSTOM_DOMAINS_OVER_LIMIT"]);
+  });
+
+  test("storage is judged against the organization's plan", async () => {
+    const measured = { databaseBytes: 0, databaseConnections: 0, storageFiles: 1, collectedAt: new Date().toISOString(), lastErrorCode: null };
+    assert.deepEqual(usage.usageWarnings({ ...measured, storageBytes: 899 }, { storageBytes: 1000 }), []);
+    assert.deepEqual(usage.usageWarnings({ ...measured, storageBytes: 900 }, { storageBytes: 1000 }), ["STORAGE_NEAR_LIMIT"]);
+    assert.deepEqual(usage.usageWarnings({ ...measured, storageBytes: 1001 }, { storageBytes: 1000 }), ["STORAGE_OVER_LIMIT"]);
+
+    const org = await register("plan-storage");
+    await drainWorker();
+    await writeFile(path.join(storageRoot, org.tenantId, "minutes.pdf"), Buffer.alloc(4096));
+    await usage.collectTenantUsage(org.tenantId);
+
+    const tight = await asAdmin("PUT", `/admin/tenants/${org.tenantId}/plan`, { plan: "starter", overrides: { storageBytes: 1024 } });
+    assert.deepEqual(tight.json().overLimit, ["STORAGE_OVER_LIMIT"]);
+
+    const onboarding = (await asAdmin("GET", `/admin/tenants/${org.tenantId}/onboarding`)).json().onboarding;
+    assert.ok(onboarding.usage.warnings.includes("STORAGE_OVER_LIMIT"));
+    const note = (await asAdmin("GET", "/admin/notifications")).json().notifications.find((n: { id: string }) => n.id === `usage_limit:${org.tenantId}`);
+    assert.equal(note?.severity, "critical");
+    assert.equal(note?.title, "Over plan limit");
   });
 });

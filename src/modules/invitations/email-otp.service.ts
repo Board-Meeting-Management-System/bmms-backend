@@ -7,6 +7,7 @@ import {
 } from "../email/email.service.js";
 import {
   getInvitationContext,
+  getPlatformInvitation,
   prepareInvitationEmail,
   prepareRecipientCode,
   recordEmailOtpDelivery,
@@ -108,6 +109,11 @@ export async function sendInvitationEmail(
 /** Recipient: what the invitation page shows. */
 export function lookupInvitation(token: string): Promise<InvitationContext> {
   return getInvitationContext(tokenHashOf(token));
+}
+
+/** Organization platform (internal API): the invitation behind a link, with the full email. */
+export function lookupInvitationForPlatform(token: string) {
+  return getPlatformInvitation(tokenHashOf(token));
 }
 
 /** Recipient: a new code for the invitation behind this link. */

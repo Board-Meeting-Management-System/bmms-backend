@@ -132,6 +132,7 @@ export async function createOrganization(
     slug,
     secretaryEmail,
     hostname,
+    plan: body.plan ?? "starter",
     requestedBy: actor.id,
     idempotencyKey: normalizedKey,
   });

@@ -613,6 +613,8 @@ describe("production domain provider", () => {
 describe("custom domains (local provider)", () => {
   test("are registered as pending and never activated locally", async () => {
     const org = await register(uniqueSlug("custom"));
+    // Custom domains need a plan that includes them (Starter doesn't).
+    await pool.query(`UPDATE tenants SET plan = 'professional' WHERE id = $1`, [org.tenantId]);
     const added = await domains.addCustomDomain(org.tenantId, "board.customer.example");
     assert.equal(added.status, "pending");
     const check = await providers.domainProvider().verifyCustomDomain(added.hostname, org.tenantId, added.ownershipToken);

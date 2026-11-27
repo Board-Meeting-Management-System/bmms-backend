@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { presentPlan, type PlanCode } from "../plans/plan-catalog.js";
 
 import { pool } from "../../db.js";
 import type { DomainCheck } from "./domain-provider.js";
@@ -155,25 +156,57 @@ function toCustomDomain(row: Record<string, unknown>): CustomDomain {
 }
 
 /** Registers a custom hostname as pending. It's never active on submission. */
+/**
+ * Registers a pending custom domain. The organization's plan caps how many
+ * it may have (custom domains limit; null = unlimited); the tenant row is
+ * locked so two concurrent requests can't both pass the check.
+ */
 export async function addCustomDomain(tenantId: string, hostname: string): Promise<CustomDomain> {
+  const client = await pool.connect();
   try {
-    const result = await pool.query(
+    await client.query("BEGIN");
+    const tenant = await client.query<{ plan: PlanCode; overrides: unknown }>(
+      `SELECT plan, plan_limit_overrides AS overrides FROM tenants WHERE id = $1 FOR UPDATE`,
+      [tenantId],
+    );
+    const row = tenant.rows[0];
+    if (!row) throw new DomainConflictError("TENANT_NOT_FOUND", "Organization not found.");
+
+    const plan = presentPlan(row.plan, row.overrides);
+    const limit = plan.limits.customDomains;
+    if (limit !== null) {
+      const existing = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM tenant_domains WHERE tenant_id = $1 AND domain_type = 'custom'`,
+        [tenantId],
+      );
+      if (existing.rows[0]!.count >= limit) {
+        throw new DomainConflictError(
+          "PLAN_LIMIT_CUSTOM_DOMAINS",
+          limit === 0
+            ? `The ${plan.name} plan doesn't include custom domains. Change the organization's plan first.`
+            : `The ${plan.name} plan includes ${limit} custom domain${limit === 1 ? "" : "s"}, and this organization has reached it.`,
+        );
+      }
+    }
+
+    const result = await client.query(
       `
       INSERT INTO tenant_domains (tenant_id, hostname, domain_type, status, is_primary, ownership_token)
-      SELECT id, $2, 'custom', 'pending', FALSE, $3
-      FROM tenants
-      WHERE id = $1
+      VALUES ($1, $2, 'custom', 'pending', FALSE, $3)
       RETURNING ${customDomainColumns}
       `,
       [tenantId, hostname, randomBytes(24).toString("base64url")],
     );
-    if (result.rowCount !== 1) throw new DomainConflictError("TENANT_NOT_FOUND", "Organization not found.");
+    await client.query("COMMIT");
     return toCustomDomain(result.rows[0]);
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     if ((error as { code?: string }).code === "23505") {
       throw new DomainConflictError("DOMAIN_ALREADY_EXISTS", "This hostname is already registered.");
     }
     throw error;
+  } finally {
+    client.release();
   }
 }
 

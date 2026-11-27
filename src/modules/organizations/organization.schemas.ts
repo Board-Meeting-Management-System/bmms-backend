@@ -1,7 +1,11 @@
+import { PLAN_CODES, type PlanCode } from "../plans/plan-catalog.js";
+
 export interface CreateOrganizationBody {
   name: string;
   slug: string;
   secretaryEmail: string;
+  /** Defaults to starter. */
+  plan?: PlanCode;
 }
 
 export interface CreateOrganizationHeaders {
@@ -33,6 +37,11 @@ export const createOrganizationSchema = {
         type: "string",
         format: "email",
         maxLength: 254,
+      },
+
+      plan: {
+        type: "string",
+        enum: [...PLAN_CODES],
       },
     },
   },

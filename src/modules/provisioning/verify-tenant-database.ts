@@ -109,8 +109,9 @@ export async function verifyTenantDatabase(
           current_database(), 'TEMPORARY'
         )
 
+        -- The organization platform creates its own tables in bmms.
         AND has_schema_privilege('bmms', 'USAGE')
-        AND NOT has_schema_privilege('bmms', 'CREATE')
+        AND has_schema_privilege('bmms', 'CREATE')
         AND NOT has_schema_privilege('public', 'CREATE')
         AND NOT has_schema_privilege('bmms_internal', 'USAGE')
         AND NOT has_schema_privilege('bmms_internal', 'CREATE')
