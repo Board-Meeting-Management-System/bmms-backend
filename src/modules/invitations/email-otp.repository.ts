@@ -561,6 +561,8 @@ export async function getInvitationContext(
 export interface PlatformInvitation {
   invitationId: string;
   organizationId: string;
+  /** The organization's own sign-in realm is org-<slug>. */
+  organizationSlug: string;
   email: string;
   role: string;
   state: "open" | "accepted" | "expired";
@@ -576,6 +578,7 @@ export async function getPlatformInvitation(tokenHash: string): Promise<Platform
   const result = await pool.query<{
     invitationId: string;
     organizationId: string;
+    organizationSlug: string;
     tenantStatus: string;
     email: string;
     role: string;
@@ -584,7 +587,8 @@ export async function getPlatformInvitation(tokenHash: string): Promise<Platform
     linkExpired: boolean;
   }>(
     `
-    SELECT invitation.id AS "invitationId", tenant.id AS "organizationId", tenant.status AS "tenantStatus",
+    SELECT invitation.id AS "invitationId", tenant.id AS "organizationId", tenant.slug AS "organizationSlug",
+           tenant.status AS "tenantStatus",
            invitation.email, invitation.role, invitation.status,
            invitation.email_verified_at IS NOT NULL AS verified,
            COALESCE(invitation.expires_at <= clock_timestamp(), FALSE) AS "linkExpired"
@@ -599,6 +603,7 @@ export async function getPlatformInvitation(tokenHash: string): Promise<Platform
   return {
     invitationId: row.invitationId,
     organizationId: row.organizationId,
+    organizationSlug: row.organizationSlug,
     email: row.email,
     role: row.role,
     state: row.status === "accepted" ? "accepted" : row.linkExpired ? "expired" : "open",
