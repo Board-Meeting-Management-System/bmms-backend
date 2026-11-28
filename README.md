@@ -2,7 +2,7 @@
 
 The BMMS **control plane**: Fastify API and provisioning worker for platform
 administrators. Organizations use the separate organization platform (Next.js
-+ Go); see `../org-platform-handoff/CONTRACT.md`. This repo provides: Keycloak browser login, platform
++ Go); see `docs/CONTRACT.md` in the `bmms-organization` repository. This repo provides: Keycloak browser login, platform
 administration, organization registration and provisioning (one PostgreSQL
 database per organization), and secretary onboarding (invitation email,
 recipient email verification, invitation acceptance).
@@ -14,27 +14,19 @@ recipient email verification, invitation acceptance).
 - [docs/lan-testing.md](docs/lan-testing.md) — opt-in setup for testing from other computers.
 
 ## Requirements
-Node.js 24+, npm, Docker Engine with the Compose plugin (or a local PostgreSQL 17 instance).
-Run commands from this project directory. No cloud account or domain is needed yet.
+Docker with Compose v2 (the stack runs from the bmms-workspace repository).
+No cloud account or domain is needed yet.
 
 ## Start locally
-```bash
-cp .env.example .env
-npm install
-docker compose up -d --wait
-npm run db:migrate
-npm run dev
-```
-If a package-lock.json is included, use `npm ci` instead of `npm install`.
-Open another terminal:
+The whole stack (PostgreSQL, Keycloak, this API and worker, both frontends)
+runs in Docker from the **bmms-workspace** repository: clone it, run
+`./setup.sh`, then `docker compose up -d`. See
+[docs/local-development.md](docs/local-development.md).
 ```bash
 curl http://127.0.0.1:3001/health
 curl http://127.0.0.1:3001/ready
 ```
 Health returns status ok. Readiness returns status ready only if PostgreSQL is reachable.
-Without Docker, create a development database and adjust CONTROL_DATABASE_URL.
-Change FRONTEND_ORIGIN for your frontend (for example http://localhost:3000).
-Use localhost consistently in the browser to match the configured origin.
 
 ## Checks and compiled run
 ```bash
@@ -43,7 +35,6 @@ npm run build
 npm start
 ```
 Stop the development server before npm start because they use the same port.
-`docker compose stop` stops PostgreSQL while retaining its data.
 
 ## Files
 - src/app.ts: application and health/readiness routes.

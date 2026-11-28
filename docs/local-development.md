@@ -1,65 +1,46 @@
 # Local development (single machine)
 
-Everything runs on one machine. `localhost` always means *the machine running
-the browser or process*: the browser must run on this machine too (for other
-computers, see [lan-testing.md](lan-testing.md)).
+The whole stack runs in Docker from the **bmms-workspace** repository (its
+README has the details). From the workspace folder:
 
-| Service | Address | Started by |
-|---|---|---|
-| PostgreSQL 17 | `127.0.0.1:5433` | `docker compose up -d --wait` (this repo) |
-| Keycloak, realm `bmms` | `http://localhost:8080` | your existing Keycloak setup |
-| API | `http://localhost:3001` | `npm run dev` (this repo) |
-| Provisioning worker | — | `npm run dev:worker` (this repo; separate process) |
-| Frontend (Next.js) | `http://localhost:3000` | `npm run dev` (bmms-frontend) |
+```bash
+./setup.sh             # first time: clones the apps, creates .env
+docker compose up -d   # PostgreSQL, Keycloak, API, worker, both frontends
+```
+
+| Service | Address |
+|---|---|
+| Admin portal | `http://localhost:3000/master` |
+| API | `http://localhost:3001` |
+| Organizations | `http://<slug>.localhost:3100` |
+| Keycloak (realms `bmms`, `bmms-org`) | `http://localhost:8080` |
+| PostgreSQL 17 (database tools only) | `127.0.0.1:5433` |
 
 Use `localhost` (not `127.0.0.1`) in the browser: the session cookie is set
-for the hostname, and the frontend and API must share it.
+for the hostname, and the frontend and API must share it. Code in this repo is
+mounted into the containers; the API reloads on change, the worker needs
+`docker compose restart worker`.
 
-## First-time setup
-
-```bash
-# bmms-backend
-cp .env.example .env          # then fill in the placeholders
-npm ci
-docker compose up -d --wait
-npm run db:migrate
-
-# bmms-frontend
-cp .env.example .env.local    # defaults work for local development
-npm ci
-```
-
-Generate each key once with `openssl rand -base64 32`. Never regenerate a key
-that's in use (`SESSION_ENCRYPTION_KEY`, `TENANT_SECRETS_KEY_V1`,
-`EMAIL_OTP_HMAC_KEY`): existing sessions, tenant credentials or codes stop
-working.
-
-## Every day
-
-Four terminals (or the `dev.sh` helper in the parent folder, if you have it):
-
-```bash
-cd bmms-backend  && docker compose up -d --wait && npm run db:migrate && npm run dev
-cd bmms-backend  && npm run dev:worker
-cd bmms-frontend && npm run dev
-```
-
-Then open http://localhost:3000/master.
+Never regenerate a key that's in use (`SESSION_ENCRYPTION_KEY`,
+`TENANT_SECRETS_KEY_V1`, `EMAIL_OTP_HMAC_KEY` in the workspace `.env`):
+existing sessions, tenant credentials or codes stop working.
 
 ## Checks and tests
 
+Run them inside the stack (from the workspace folder), where the database is:
+
 ```bash
 # bmms-backend
-npm run typecheck
-npm run test:unit          # crypto, no database
-npm run test:onboarding    # creates and drops its own database; sends no email
-npm run test:tenancy       # provisions real organizations into throwaway databases, then drops them
-npm run test:administration # audit log, suspend/delete, administrators, usage; throwaway databases
+docker compose exec api npm run typecheck
+docker compose exec api npm run test:unit          # crypto, no database
+docker compose exec api npm run test:onboarding    # creates and drops its own database; sends no email
+docker compose exec api npm run test:tenancy       # provisions organizations into throwaway databases, then drops them
+docker compose exec api npm run test:administration # audit log, suspend/delete, administrators, plans, usage
 
 # bmms-frontend
-npm run typecheck
-npm run lint
-npm test                   # polling logic
+docker compose exec web npm run typecheck
+docker compose exec web npm run lint
+docker compose exec web npm test                   # polling logic
 ```
 
 `test:onboarding` creates a throwaway database (`bmms_test_<random>`) on the
@@ -72,10 +53,9 @@ database** (it cleans up after itself). Run it only when that's acceptable.
 
 ## Organizations and their domains
 
-See [tenancy-and-domains.md](tenancy-and-domains.md) for the `.env` settings
-(`TRUST_PROXY`, `DOMAIN_PROVIDER`, `PLATFORM_BASE_DOMAIN=localhost`,
-`EMAIL_DELIVERY=file`) and the commands that create two organizations and
-open them at `http://org-a.localhost:3000` and `http://org-b.localhost:3000`.
+See [tenancy-and-domains.md](tenancy-and-domains.md) for how organizations,
+domains and storage work, and the command that creates two organizations
+(`http://org-a.localhost:3100`, `http://org-b.localhost:3100`).
 
 ## Keycloak
 
@@ -122,6 +102,32 @@ second-factor `amr` value, and records `administrator.sign_in_refused` in the
 audit log. Turn it on only after your own account has OTP set up, or you'll
 lock yourself out (set it back to `false` and restart to recover). The exact
 Keycloak menu names vary slightly by version.
+
+## Organizations created before the organization platform had tables
+
+The organization platform creates its own tables in each organization's
+database (schema `bmms`), which needs `CREATE` on that schema for the
+organization's runtime role. New organizations get it while provisioning; for
+ones provisioned earlier, run once:
+
+```bash
+npm run tenants:grant-platform-schema
+```
+
+## Plans and limits
+
+Every organization is on a plan — Starter (default), Professional or
+Enterprise — chosen when it's created and changed on its page (audited as
+`organization.plan_changed`). What each includes is defined in
+`src/modules/plans/plan-catalog.ts`; a contract can override users, boards,
+storage, custom domains and backup days per organization.
+
+- Enforced here: custom domains (Starter has none; adding beyond the limit is
+  refused) and storage warnings (near at 90% of the plan, critical when over).
+- Enforced by the organization platform, which receives the limits from
+  `GET /internal/v1/tenants/resolve`: users, boards, MFA, single sign-on.
+- Downgrades are allowed; what already exceeds the new limits is reported,
+  never deleted.
 
 ## Organization lifecycle and usage
 

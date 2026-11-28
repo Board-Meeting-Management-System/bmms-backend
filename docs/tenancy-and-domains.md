@@ -4,7 +4,7 @@ This repo is the **control plane**: platform administrators register,
 provision and watch organizations. Organizations use the separate
 **organization platform** (Next.js + Go, own repo, own Keycloak realm), which
 serves every organization hostname. Its contract with this repo:
-`../org-platform-handoff/CONTRACT.md`.
+`docs/CONTRACT.md` in the `bmms-organization` repository.
 
 One shared application (one API, one worker, one frontend build) serves
 every organization. Each organization gets:
@@ -132,40 +132,21 @@ Modelled separately (`domain_type = 'custom'`, never primary):
 
 ## Local setup: two organizations
 
-In `bmms-backend/.env` (see `.env.example`):
+The workspace's Docker stack already uses the local provider
+(`DOMAIN_PROVIDER=local`, `PLATFORM_BASE_DOMAIN=localhost`, local storage, emails
+written to the workspace's `mail/` folder). From the workspace folder:
 
 ```bash
-DOMAIN_PROVIDER=local
-PLATFORM_BASE_DOMAIN=localhost
-STORAGE_PROVIDER=local
-EMAIL_DELIVERY=file                     # invitations land in bmms-backend/.mail/
-ORG_PLATFORM_ORIGIN=http://localhost:3100
-ORG_PLATFORM_SERVICE_TOKEN=<openssl rand -base64 32>
-ORG_OIDC_ISSUER=http://localhost:8080/realms/<organization-realm>
+docker compose exec api npm run dev:create-organizations -- org-a org-b
 ```
 
-Then:
-
-```bash
-cd ~/Projects/board-meeting
-./dev.sh                         # DB, Keycloak, API, worker, admin frontend, organization platform stub
-
-# another terminal
-cd ~/Projects/board-meeting/bmms-backend
-npm run dev:create-organizations -- org-a org-b
-```
-
-Both progress pages finish within seconds. `http://org-a.localhost:3100` and
-`http://org-b.localhost:3100` answer from the **development stand-in**
-(`npm run dev:org-platform-stub`), which answers domain checks through the
-internal API and shows a placeholder page. Once the real organization
-platform runs on port 3100, use `./dev.sh --no-org-stub`.
+Both progress pages finish within seconds; the organizations open at
+`http://org-a.localhost:3100` and `http://org-b.localhost:3100`, served by the
+organization platform (bmms-organization), which also answers domain checks:
 
 ```bash
 curl -s -H "Host: org-a.localhost:3100" http://127.0.0.1:3100/bmms-routing
 ```
-
-Organizations created earlier keep their old hostnames (e.g. `*.bmms.test`).
 
 ## Production prerequisites (not done by this code)
 

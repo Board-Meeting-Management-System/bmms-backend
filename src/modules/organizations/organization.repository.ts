@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { pool } from "../../db.js";
 import { recordAudit } from "../audit/audit.repository.js";
+import type { PlanCode } from "../plans/plan-catalog.js";
 import { PROVISIONING_STEP_NAMES } from "../provisioning/provisioning-step.repository.js";
 
 export interface RegisterOrganizationInput {
@@ -9,6 +10,7 @@ export interface RegisterOrganizationInput {
   slug: string;
   secretaryEmail: string;
   hostname: string;
+  plan: PlanCode;
 
   // Comes from the authenticated user, never the request body.
   requestedBy: string;
@@ -52,6 +54,7 @@ export async function registerOrganization(
         slug: input.slug,
         secretaryEmail: input.secretaryEmail,
         hostname: input.hostname,
+        plan: input.plan,
       }),
     )
     .digest("hex");
@@ -119,15 +122,17 @@ export async function registerOrganization(
         name,
         slug,
         status,
-        created_by
+        created_by,
+        plan
       )
-      VALUES ($1, $2, $3, 'provisioning', $4)
+      VALUES ($1, $2, $3, 'provisioning', $4, $5)
       `,
       [
         tenantId,
         input.name,
         input.slug,
         input.requestedBy,
+        input.plan,
       ],
     );
 
@@ -211,7 +216,7 @@ export async function registerOrganization(
         action: "organization.registered",
         tenantId,
         tenantName: input.name,
-        metadata: { slug: input.slug, hostname: input.hostname },
+        metadata: { slug: input.slug, hostname: input.hostname, plan: input.plan },
       },
       client,
     );

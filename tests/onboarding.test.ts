@@ -495,6 +495,39 @@ describe("acceptance (internal API, organization realm)", () => {
   });
 });
 
+describe("invitation lookup for the organization platform (internal API)", () => {
+  const lookup = (token: string, auth = `Bearer ${process.env.ORG_PLATFORM_SERVICE_TOKEN}`) =>
+    app.inject({ method: "POST", url: "/internal/v1/invitations/lookup", headers: { authorization: auth }, payload: { token } });
+
+  test("needs the service token", async () => {
+    const org = await createOrganization();
+    const { token } = await sendInvitation(org);
+    assert.equal((await lookup(token, "")).statusCode, 401);
+  });
+
+  test("returns the full email and the verification state, for that organization", async () => {
+    const org = await createOrganization();
+    const { token, code } = await sendInvitation(org);
+
+    let invitation = (await lookup(token)).json().invitation;
+    assert.deepEqual(
+      [invitation.organizationId, invitation.email, invitation.role, invitation.state, invitation.emailVerified],
+      [org.tenantId, org.email, "secretary", "open", false],
+    );
+
+    await service.confirmRecipientCode(token, null, code!);
+    invitation = (await lookup(token)).json().invitation;
+    assert.equal(invitation.emailVerified, true);
+  });
+
+  test("unknown links are 404, never another invitation", async () => {
+    const response = await lookup(randomBytes(32).toString("base64url"));
+    assert.equal(response.statusCode, 404);
+    assert.equal(response.json().error, "INVITATION_LINK_INVALID");
+    assert.equal((await lookup("not-a-token")).statusCode, 400);
+  });
+});
+
 describe("admin onboarding status", () => {
   test("reports each stage separately, without secrets", async () => {
     const org = await createOrganization();

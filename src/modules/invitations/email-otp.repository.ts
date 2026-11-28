@@ -556,3 +556,52 @@ export async function getInvitationContext(
         : null,
   };
 }
+
+/** What the organization platform needs to create the secretary's account. */
+export interface PlatformInvitation {
+  invitationId: string;
+  organizationId: string;
+  email: string;
+  role: string;
+  state: "open" | "accepted" | "expired";
+  emailVerified: boolean;
+}
+
+/**
+ * Server-to-server lookup (internal API, service token). Unlike the public
+ * lookup it returns the full email: the platform creates the account with
+ * it. Unknown, revoked or inactive-organization links throw invalidLinkError.
+ */
+export async function getPlatformInvitation(tokenHash: string): Promise<PlatformInvitation> {
+  const result = await pool.query<{
+    invitationId: string;
+    organizationId: string;
+    tenantStatus: string;
+    email: string;
+    role: string;
+    status: string;
+    verified: boolean;
+    linkExpired: boolean;
+  }>(
+    `
+    SELECT invitation.id AS "invitationId", tenant.id AS "organizationId", tenant.status AS "tenantStatus",
+           invitation.email, invitation.role, invitation.status,
+           invitation.email_verified_at IS NOT NULL AS verified,
+           COALESCE(invitation.expires_at <= clock_timestamp(), FALSE) AS "linkExpired"
+    FROM tenant_invitations AS invitation
+    JOIN tenants AS tenant ON tenant.id = invitation.tenant_id
+    WHERE invitation.token_hash = $1 AND invitation.role = 'secretary'
+    `,
+    [tokenHash],
+  );
+  const row = result.rows[0];
+  if (!row || row.tenantStatus !== "active" || !["pending", "accepted"].includes(row.status)) throw invalidLinkError();
+  return {
+    invitationId: row.invitationId,
+    organizationId: row.organizationId,
+    email: row.email,
+    role: row.role,
+    state: row.status === "accepted" ? "accepted" : row.linkExpired ? "expired" : "open",
+    emailVerified: row.verified,
+  };
+}

@@ -2,6 +2,7 @@ import { pool } from "../../db.js";
 import { domainProvider } from "../domains/domain-provider.js";
 import { listCustomDomains } from "../domains/domain.repository.js";
 import { getTenantUsage, toUsage, usageWarnings, type TenantUsage } from "../usage/usage.repository.js";
+import { presentPlan, type PlanCode, type PresentedPlan } from "../plans/plan-catalog.js";
 
 // Admin view of an organization's onboarding, as separate facts: each
 // status reflects only its own source of truth. Built from an explicit
@@ -28,6 +29,8 @@ export interface TenantOnboarding {
     /** When the organization will be deleted; null if no deletion is scheduled. */
     deletionScheduledFor: string | null;
   };
+  /** The organization's plan and its effective limits. */
+  plan: PresentedPlan;
   usage: (TenantUsage & { warnings: string[] }) | null;
   infrastructure: {
     /** Latest provisioning job; null if none exists. */
@@ -96,10 +99,13 @@ export async function getTenantOnboarding(
     createdAt: Date;
     suspendedAt: Date | null;
     deletionScheduledFor: Date | null;
+    plan: PlanCode;
+    planOverrides: unknown;
   }>(
     `
     SELECT id, name, slug, status, created_at AS "createdAt",
-           suspended_at AS "suspendedAt", deletion_scheduled_for AS "deletionScheduledFor"
+           suspended_at AS "suspendedAt", deletion_scheduled_for AS "deletionScheduledFor",
+           plan, plan_limit_overrides AS "planOverrides"
     FROM tenants
     WHERE id = $1
     `,
@@ -204,6 +210,7 @@ export async function getTenantOnboarding(
     getTenantUsage(tenantId),
   ]);
 
+  const plan = presentPlan(tenant.plan, tenant.planOverrides);
   const job = jobs.rows[0];
   const domain = domains.rows[0];
   const invitation = invitations.rows[0];
@@ -220,7 +227,8 @@ export async function getTenantOnboarding(
       suspendedAt: iso(tenant.suspendedAt),
       deletionScheduledFor: iso(tenant.deletionScheduledFor),
     },
-    usage: usage ? { ...usage, warnings: usageWarnings(usage) } : null,
+    plan,
+    usage: usage ? { ...usage, warnings: usageWarnings(usage, plan.limits) } : null,
     infrastructure: {
       jobId: job?.id ?? null,
       status: job?.status ?? null,
@@ -307,6 +315,7 @@ export interface TenantSummary {
   slug: string;
   status: TenantOnboarding["tenant"]["status"];
   deletionScheduledFor: string | null;
+  plan: PresentedPlan;
   usage: (TenantUsage & { warnings: string[] }) | null;
   createdBy: string | null;
   createdAt: string;
@@ -337,6 +346,8 @@ export async function listTenantSummaries(): Promise<TenantSummary[]> {
     slug: string;
     status: TenantSummary["status"];
     deletionScheduledFor: Date | null;
+    plan: PlanCode;
+    planOverrides: unknown;
     usageCollectedAt: Date | null;
     databaseBytes: string | null;
     databaseConnections: number | null;
@@ -366,6 +377,8 @@ export async function listTenantSummaries(): Promise<TenantSummary[]> {
       tenant.slug,
       tenant.status,
       tenant.deletion_scheduled_for AS "deletionScheduledFor",
+      tenant.plan,
+      tenant.plan_limit_overrides AS "planOverrides",
       usage.collected_at AS "usageCollectedAt",
       usage.database_bytes AS "databaseBytes",
       usage.database_connections AS "databaseConnections",
@@ -412,12 +425,15 @@ export async function listTenantSummaries(): Promise<TenantSummary[]> {
     `,
   );
 
-  return result.rows.map((row) => ({
+  return result.rows.map((row) => {
+    const plan = presentPlan(row.plan, row.planOverrides);
+    return {
     id: row.id,
     name: row.name,
     slug: row.slug,
     status: row.status,
     deletionScheduledFor: iso(row.deletionScheduledFor),
+    plan,
     usage: row.usageCollectedAt
       ? (() => {
           const usage = toUsage({
@@ -428,7 +444,7 @@ export async function listTenantSummaries(): Promise<TenantSummary[]> {
             collectedAt: row.usageCollectedAt,
             lastErrorCode: row.usageErrorCode,
           });
-          return { ...usage, warnings: usageWarnings(usage) };
+          return { ...usage, warnings: usageWarnings(usage, plan.limits) };
         })()
       : null,
     createdBy: row.createdBy,
@@ -452,5 +468,6 @@ export async function listTenantSummaries(): Promise<TenantSummary[]> {
             acceptedAt: iso(row.acceptedAt),
           }
         : null,
-  }));
+    };
+  });
 }

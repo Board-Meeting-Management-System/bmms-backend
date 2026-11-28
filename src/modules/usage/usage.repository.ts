@@ -1,6 +1,7 @@
 import { pool } from "../../db.js";
 import { provisioningPool } from "../provisioning/provisioning.db.js";
 import { getTenantResourceNames } from "../provisioning/tenant-resource-names.js";
+import type { PlanLimits } from "../plans/plan-catalog.js";
 import { storageProvider } from "../storage/storage-provider.js";
 
 // Per-organization infrastructure usage: database size and connections
@@ -28,7 +29,11 @@ function positiveNumber(name: string, fallback: number) {
 /** Minutes between measurements of the same organization (USAGE_INTERVAL_MINUTES, default 15). */
 export const usageIntervalMinutes = () => positiveNumber("USAGE_INTERVAL_MINUTES", 15);
 
-/** Levels at which an organization is flagged (TENANT_DATABASE_WARN_MB, TENANT_STORAGE_WARN_MB). */
+/**
+ * Platform-wide levels (TENANT_DATABASE_WARN_MB, TENANT_STORAGE_WARN_MB).
+ * Storage is judged against the organization's plan when it's known; the
+ * database size isn't a plan limit, so it always uses the platform level.
+ */
 export function usageLimits() {
   return {
     databaseWarnBytes: positiveNumber("TENANT_DATABASE_WARN_MB", 1024) * MB,
@@ -36,12 +41,26 @@ export function usageLimits() {
   };
 }
 
-export function usageWarnings(usage: TenantUsage | null): string[] {
+/** Share of the plan's storage at which an organization is "near" its limit. */
+export const STORAGE_NEAR_SHARE = 0.9;
+
+/**
+ * DATABASE_NEAR_LIMIT; STORAGE_NEAR_LIMIT (≥ 90% of the plan's storage) or
+ * STORAGE_OVER_LIMIT (beyond it). Without a plan, storage uses the platform level.
+ */
+export function usageWarnings(usage: TenantUsage | null, plan?: Pick<PlanLimits, "storageBytes">): string[] {
   if (!usage) return [];
   const limits = usageLimits();
   const warnings: string[] = [];
   if (usage.databaseBytes !== null && usage.databaseBytes >= limits.databaseWarnBytes) warnings.push("DATABASE_NEAR_LIMIT");
-  if (usage.storageBytes !== null && usage.storageBytes >= limits.storageWarnBytes) warnings.push("STORAGE_NEAR_LIMIT");
+  if (usage.storageBytes !== null) {
+    if (plan) {
+      if (usage.storageBytes > plan.storageBytes) warnings.push("STORAGE_OVER_LIMIT");
+      else if (usage.storageBytes >= plan.storageBytes * STORAGE_NEAR_SHARE) warnings.push("STORAGE_NEAR_LIMIT");
+    } else if (usage.storageBytes >= limits.storageWarnBytes) {
+      warnings.push("STORAGE_NEAR_LIMIT");
+    }
+  }
   return warnings;
 }
 
