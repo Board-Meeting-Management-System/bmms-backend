@@ -6,7 +6,7 @@ import { normalizeHostname } from "../domains/hostname.js";
 import { acceptInvitationForIdentity, lookupInvitationForPlatform } from "../invitations/email-otp.service.js";
 import { InvitationError } from "../invitations/invitation.db.js";
 import { requireOrganizationPlatform } from "./service-auth.js";
-import { tenantDatabaseConnection, tenantStorageLocation } from "./tenant-resources.js";
+import { activeTenantsWithDatabase, tenantDatabaseConnection, tenantStorageLocation } from "./tenant-resources.js";
 
 // The internal API the organization platform's backend (Go) calls.
 // Service-authenticated; never called from browsers. Contract:
@@ -59,6 +59,10 @@ export async function internalRoutes(app: FastifyInstance) {
       };
     },
   );
+
+  // Every active organization with a database: the organization platform
+  // migrates them all when it starts or deploys, not on first use.
+  app.get("/internal/v1/tenants", service, async () => ({ organizations: await activeTenantsWithDatabase() }));
 
   // Connection for the organization's own database, as its runtime role.
   app.get<{ Params: { tenantId: string } }>(
