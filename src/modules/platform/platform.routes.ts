@@ -142,7 +142,7 @@ export async function platformRoutes(app: FastifyInstance) {
         organizationPlatform: {
           origin: process.env.ORG_PLATFORM_ORIGIN?.trim() || null,
           internalApiEnabled: token.length >= 32,
-          organizationRealmConfigured: Boolean(process.env.ORG_OIDC_ISSUER?.trim()),
+          organizationRealmConfigured: Boolean(process.env.ORG_KEYCLOAK_URL?.trim() || process.env.ORG_OIDC_ISSUER?.trim()),
         },
         security: {
           administratorMfaRequired: process.env.ADMIN_REQUIRE_MFA?.trim() === "true",

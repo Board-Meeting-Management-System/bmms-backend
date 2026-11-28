@@ -280,6 +280,12 @@ describe("two organizations", () => {
     assert.equal((await domains.resolveTenantByHostname(bHost))?.tenantId, b.tenantId);
   });
 
+  test("are listed for platform-wide migrations (service token only)", async () => {
+    const listed = (await internal("/internal/v1/tenants")).json().organizations.map((o: { organizationId: string }) => o.organizationId);
+    assert.ok(listed.includes(a.tenantId) && listed.includes(b.tenantId));
+    assert.equal((await internal("/internal/v1/tenants", null)).statusCode, 401);
+  });
+
   test("domains are active, with routing verified but no TLS claimed locally", async () => {
     const row = (await pool.query(`SELECT status, routing_verified_at, tls_ready_at, last_error_code FROM tenant_domains WHERE hostname = $1`, [aHost])).rows[0];
     assert.equal(row.status, "active");

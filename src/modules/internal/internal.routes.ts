@@ -6,7 +6,7 @@ import { normalizeHostname } from "../domains/hostname.js";
 import { acceptInvitationForIdentity, lookupInvitationForPlatform } from "../invitations/email-otp.service.js";
 import { InvitationError } from "../invitations/invitation.db.js";
 import { requireOrganizationPlatform } from "./service-auth.js";
-import { tenantDatabaseConnection, tenantStorageLocation } from "./tenant-resources.js";
+import { activeTenantsWithDatabase, tenantDatabaseConnection, tenantStorageLocation } from "./tenant-resources.js";
 
 // The internal API the organization platform's backend (Go) calls.
 // Service-authenticated; never called from browsers. Contract:
@@ -59,6 +59,10 @@ export async function internalRoutes(app: FastifyInstance) {
       };
     },
   );
+
+  // Every active organization with a database: the organization platform
+  // migrates them all when it starts or deploys, not on first use.
+  app.get("/internal/v1/tenants", service, async () => ({ organizations: await activeTenantsWithDatabase() }));
 
   // Connection for the organization's own database, as its runtime role.
   app.get<{ Params: { tenantId: string } }>(
@@ -151,16 +155,27 @@ export async function internalRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      // Only identities from the organization realm — never the admin realm.
-      const issuer = process.env.ORG_OIDC_ISSUER?.trim();
-      if (!issuer) {
-        return reply.code(503).send({ error: "ORG_REALM_NOT_CONFIGURED", message: "ORG_OIDC_ISSUER is not configured." });
-      }
-      if (request.body.identity.issuer !== issuer) {
-        return reply.code(403).send({ error: "WRONG_IDENTITY_REALM", message: "The identity isn't from the organization realm." });
+      // Only identities from this organization's sign-in realm — its own
+      // (org-<slug>) or the shared organization realm — never the admin
+      // realm or another organization's.
+      const shared = process.env.ORG_OIDC_ISSUER?.trim().replace(/\/+$/, "");
+      const keycloak = process.env.ORG_KEYCLOAK_URL?.trim().replace(/\/+$/, "");
+      if (!shared && !keycloak) {
+        return reply.code(503).send({
+          error: "ORG_REALM_NOT_CONFIGURED",
+          message: "ORG_KEYCLOAK_URL (or ORG_OIDC_ISSUER) is not configured.",
+        });
       }
 
       try {
+        const invitation = await lookupInvitationForPlatform(request.body.token);
+        const issuers = [shared, keycloak && `${keycloak}/realms/org-${invitation.organizationSlug}`].filter(Boolean);
+        if (!issuers.includes(request.body.identity.issuer)) {
+          return reply.code(403).send({
+            error: "WRONG_IDENTITY_REALM",
+            message: "The identity isn't from the organization's sign-in realm.",
+          });
+        }
         return await acceptInvitationForIdentity(request.body.token, request.body.identity);
       } catch (error) {
         if (error instanceof InvitationError) {

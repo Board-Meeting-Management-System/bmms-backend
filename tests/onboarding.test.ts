@@ -34,6 +34,7 @@ before(async () => {
   process.env.FRONTEND_ORIGIN = "http://localhost:3000";
   process.env.ORG_PLATFORM_SERVICE_TOKEN = randomBytes(32).toString("base64url");
   process.env.ORG_OIDC_ISSUER = "http://localhost:8080/realms/bmms-organizations";
+  process.env.ORG_KEYCLOAK_URL = "http://localhost:8080/";
   process.env.PLATFORM_BASE_DOMAIN ??= "bmms.test";
   process.env.OIDC_ISSUER ??= "http://localhost:8080/realms/bmms";
   process.env.OIDC_JWKS_URL ??= "http://localhost:8080/realms/bmms/protocol/openid-connect/certs";
@@ -459,6 +460,16 @@ describe("acceptance (internal API, organization realm)", () => {
     const response = await accept(token, identity(org.email, { issuer: "http://localhost:8080/realms/bmms" }));
     assert.equal(response.statusCode, 403);
     assert.equal(response.json().error, "WRONG_IDENTITY_REALM");
+  });
+
+  test("accepts the organization's own realm, never another organization's", async () => {
+    const { token, org } = await verifiedInvitation();
+    const other = await createOrganization();
+    const slug = (o: Organization) => o.email.split("@")[0];
+    const wrong = await accept(token, identity(org.email, { issuer: `http://localhost:8080/realms/org-${slug(other)}` }));
+    assert.equal(wrong.json().error, "WRONG_IDENTITY_REALM");
+    const own = await accept(token, identity(org.email, { issuer: `http://localhost:8080/realms/org-${slug(org)}` }));
+    assert.equal(own.statusCode, 200);
   });
 
   test("requires the invitation email to be verified first", async () => {

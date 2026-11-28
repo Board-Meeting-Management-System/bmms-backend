@@ -113,3 +113,17 @@ export async function tenantStorageLocation(tenantId: string): Promise<TenantSto
     path: storage.rootPath(tenantId),
   };
 }
+
+/** Active organizations with a provisioned database (for platform-wide migrations). */
+export async function activeTenantsWithDatabase(): Promise<{ organizationId: string; name: string; slug: string }[]> {
+  const result = await pool.query<{ organizationId: string; name: string; slug: string }>(
+    `
+    SELECT tenant.id AS "organizationId", tenant.name, tenant.slug
+    FROM tenants AS tenant
+    JOIN tenant_resources AS resource ON resource.tenant_id = tenant.id
+    WHERE tenant.status = 'active' AND resource.database_name IS NOT NULL
+    ORDER BY tenant.created_at
+    `,
+  );
+  return result.rows;
+}
