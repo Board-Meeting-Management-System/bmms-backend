@@ -281,8 +281,10 @@ describe("two organizations", () => {
   });
 
   test("are listed for platform-wide migrations (service token only)", async () => {
-    const listed = (await internal("/internal/v1/tenants")).json().organizations.map((o: { organizationId: string }) => o.organizationId);
+    const organizations: { organizationId: string; hostname: string | null }[] = (await internal("/internal/v1/tenants")).json().organizations;
+    const listed = organizations.map((o) => o.organizationId);
     assert.ok(listed.includes(a.tenantId) && listed.includes(b.tenantId));
+    assert.equal(organizations.find((o) => o.organizationId === a.tenantId)?.hostname, aHost, "with its address, for links in emails");
     assert.equal((await internal("/internal/v1/tenants", null)).statusCode, 401);
   });
 
