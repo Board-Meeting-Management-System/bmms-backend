@@ -115,12 +115,19 @@ export async function tenantStorageLocation(tenantId: string): Promise<TenantSto
 }
 
 /** Active organizations with a provisioned database (for platform-wide migrations). */
-export async function activeTenantsWithDatabase(): Promise<{ organizationId: string; name: string; slug: string }[]> {
-  const result = await pool.query<{ organizationId: string; name: string; slug: string }>(
+export async function activeTenantsWithDatabase(): Promise<{ organizationId: string; name: string; slug: string; hostname: string | null }[]> {
+  const result = await pool.query<{ organizationId: string; name: string; slug: string; hostname: string | null }>(
     `
-    SELECT tenant.id AS "organizationId", tenant.name, tenant.slug
+    SELECT tenant.id AS "organizationId", tenant.name, tenant.slug, domain.hostname
     FROM tenants AS tenant
     JOIN tenant_resources AS resource ON resource.tenant_id = tenant.id
+    -- Its address (for links in emails sent outside a request): the primary active domain.
+    LEFT JOIN LATERAL (
+      SELECT d.hostname FROM tenant_domains AS d
+      WHERE d.tenant_id = tenant.id AND d.status = 'active'
+      ORDER BY d.is_primary DESC, d.created_at
+      LIMIT 1
+    ) AS domain ON TRUE
     WHERE tenant.status = 'active' AND resource.database_name IS NOT NULL
     ORDER BY tenant.created_at
     `,
